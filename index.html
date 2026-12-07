@@ -66,8 +66,9 @@ input{width:100%}.joinrow{display:grid;grid-template-columns:1fr auto;gap:8px;ma
 <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/1.4.0/chess.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-database-compat.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/1.4.0/chess.min.js"></script>
-<script>
+
+<script type="module">
+  import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm";
 /* 1. GANTI konfigurasi ini dengan config dari Firebase Console. */
 const firebaseConfig = {
   apiKey: "AIzaSyAg1ihabf54x5HUrE4W_vTho_YWHiPAMYY",
