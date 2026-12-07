@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#111827">
+<title>Chess Room</title>
+<style>
+:root{color-scheme:dark;--bg:#10151f;--panel:#1b2432;--muted:#a8b3c4;--accent:#83b7ff;--light:#e8d8b8;--dark:#8b674d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f4f6fa;font:15px system-ui,Arial,sans-serif}
+main{max-width:850px;margin:auto;padding:18px;display:grid;gap:14px}
+h1{margin:0;font-size:25px}.sub{color:var(--muted);font-size:13px}
+.panel{background:var(--panel);border:1px solid #303b4c;border-radius:15px;padding:14px}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+button,input{font:inherit;border-radius:10px;border:1px solid #465367;padding:11px;background:#111a28;color:white;min-width:0}
+button{cursor:pointer;background:#26364d}button.primary{background:#2863a8;border-color:#2863a8}button:disabled{opacity:.45;cursor:not-allowed}
+input{width:100%}.joinrow{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:9px}
+.status{font-weight:650}.muted{color:var(--muted);font-size:13px}
+.game{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,.65fr);gap:14px;align-items:start}
+.board{display:grid;grid-template-columns:repeat(8,1fr);width:100%;aspect-ratio:1;border:5px solid #39485d;border-radius:5px;overflow:hidden}
+.square{border:0;border-radius:0;padding:0;aspect-ratio:1;display:grid;place-items:center;font-size:clamp(23px,7vw,54px);line-height:1;position:relative}
+.square.light{background:var(--light);color:#18202b}.square.dark{background:var(--dark);color:#fff}
+.square.selected{outline:4px solid #facc15;outline-offset:-4px}
+.square.target:after{content:"";position:absolute;width:24%;height:24%;border-radius:50%;background:#176c42aa}
+.square.capture:after{content:"";position:absolute;inset:5%;border:4px solid #b32626aa;border-radius:50%}
+.square:disabled{opacity:1}
+.side{display:grid;gap:10px}.moves{max-height:230px;overflow:auto;white-space:pre-wrap;font:13px ui-monospace,monospace;color:#d8e0eb}
+.hidden{display:none!important}.share{word-break:break-all;color:#bcd9ff}
+@media(max-width:650px){main{padding:12px}.game{grid-template-columns:1fr}.side{grid-template-columns:1fr 1fr}.side .wide{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>♟ Chess Room</h1><div class="sub">Catur online bersama teman melalui link WhatsApp</div></header>
+  <section class="panel">
+    <div class="controls">
+      <button id="create" class="primary">＋ Buat room</button>
+      <button id="copy" disabled>Salin undangan</button>
+    </div>
+    <div class="joinrow">
+      <input id="roomInput" placeholder="Masukkan kode room" maxlength="8" autocapitalize="characters">
+      <button id="join">Gabung</button>
+    </div>
+    <div id="roomInfo" class="muted" style="margin-top:10px">Belum ada room yang dibuka.</div>
+    <div id="invite" class="share"></div>
+  </section>
+  <section id="gameArea" class="panel hidden">
+    <div class="status" id="status">Menghubungkan...</div>
+    <div class="muted" id="players" style="margin:5px 0 12px"></div>
+    <div class="game">
+      <div id="board" class="board" aria-label="Papan catur"></div>
+      <div class="side">
+        <div class="panel wide" style="padding:10px">
+          <b>Riwayat langkah</b>
+          <div id="moves" class="moves" style="margin-top:8px">Belum ada langkah.</div>
+        </div>
+        <div><button id="resign" class="wide" disabled>Menyerah</button></div>
+        <div><button id="newGame" class="wide" disabled>Rematch / reset</button></div>
+        <div class="muted wide">Pilih bidak, lalu pilih kotak tujuan. Jika promosi, pion otomatis menjadi ratu.</div>
+      </div>
+    </div>
+  </section>
+  <footer class="muted">Jangan bagikan kode room ke orang yang tidak diundang. Ini versi prototipe untuk bermain bersama teman.</footer>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-database-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/1.4.0/chess.min.js"></script>
+<script>
+/* 1. GANTI konfigurasi ini dengan config dari Firebase Console. */
+const firebaseConfig = {
+  apiKey: "ISI_API_KEY",
+  authDomain: "ISI_PROJECT_ID.firebaseapp.com",
+  databaseURL: "ISI_DATABASE_URL",
+  projectId: "ISI_PROJECT_ID",
+  appId: "ISI_APP_ID"
+};
+
+const $ = id => document.getElementById(id);
+const glyph = {
+  w:{k:"♔",q:"♕",r:"♖",b:"♗",n:"♘",p:"♙"},
+  b:{k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"}
+};
+let db, uid, roomCode=null, roomRef=null, roomData=null, selected=null, unsubscribe=null;
+let chess = new Chess();
+
+function say(message){ $("roomInfo").textContent=message; }
+function randomCode(){ return Math.random().toString(36).slice(2,8).toUpperCase(); }
+function playerColor(data){
+  if(data?.players?.white===uid) return "white";
+  if(data?.players?.black===uid) return "black";
+  return null;
+}
+function currentPlayerUid(data){
+  return data?.turn==="w" ? data?.players?.white : data?.players?.black;
+}
+function updateInvite(){
+  const url = location.origin + location.pathname + "?room=" + roomCode;
+  $("invite").textContent = roomCode ? "Undangan: " + url : "";
+  $("copy").disabled = !roomCode;
+}
+function openRoom(code){
+  if(unsubscribe) unsubscribe();
+  roomCode=code;
+  roomRef=db.ref("rooms/"+code);
+  $("gameArea").classList.remove("hidden");
+  $("roomInput").value=code;
+  updateInvite();
+  unsubscribe=roomRef.on("value", snap=>{
+    roomData=snap.val();
+    if(!roomData){ say("Room tidak ditemukan atau sudah dihapus."); return; }
+    chess.load(roomData.fen || new Chess().fen());
+    render();
+  }, err=>say("Gagal membaca room: "+err.message));
+}
+async function createRoom(){
+  const code=randomCode();
+  const game=new Chess();
+  const data={
+    players:{white:uid,black:null},
+    fen:game.fen(), moves:[], turn:"w", status:"waiting",
+    result:"", updatedAt:Date.now()
+  };
+  try{
+    await db.ref("rooms/"+code).set(data);
+    openRoom(code);
+    say("Room "+code+" dibuat. Bagikan link agar teman mengambil hitam.");
+  }catch(e){say("Gagal membuat room: "+e.message);}
+}
+async function joinRoom(){
+  const code=$("roomInput").value.trim().toUpperCase();
+  if(!/^[A-Z0-9]{6}$/.test(code)){say("Kode room harus 6 karakter.");return;}
+  const ref=db.ref("rooms/"+code);
+  try{
+    const result=await ref.transaction(data=>{
+      if(!data || data.status!=="waiting" || data.players?.black) return;
+      data.players.black=uid;
+      data.status="playing";
+      data.updatedAt=Date.now();
+      return data;
+    });
+    if(!result.committed){
+      const snap=await ref.get();
+      const data=snap.val();
+      if(data?.players?.white===uid || data?.players?.black===uid){
+        openRoom(code); say("Kamu sudah menjadi pemain di room ini.");
+      } else say("Room tidak tersedia atau kursi hitam sudah terisi.");
+      return;
+    }
+    openRoom(code); say("Berhasil bergabung sebagai hitam.");
+  }catch(e){say("Gagal bergabung: "+e.message);}
+}
+function render(){
+  if(!roomData)return;
+  const color=playerColor(roomData);
+  const turn=roomData.turn;
+  const over=chess.isGameOver() || roomData.status==="finished";
+  const waiting=roomData.status==="waiting";
+  $("players").textContent=
+    "Putih: "+(roomData.players.white?"terisi":"menunggu")+
+    " · Hitam: "+(roomData.players.black?"terisi":"menunggu")+
+    " · Kamu: "+(color==="white"?"Putih":color==="black"?"Hitam":"Penonton");
+  let state=waiting?"Menunggu pemain hitam...":
+    over?(roomData.result || "Pertandingan selesai"):
+    (turn==="w"?"Giliran putih":"Giliran hitam");
+  if(!over && chess.isCheck()) state+=" · SKAK!";
+  $("status").textContent=state;
+  $("resign").disabled=!color || over || waiting;
+  $("newGame").disabled=!color || color!=="white";
+  const board=chess.board();
+  const flip=color==="black";
+  const files=flip?["h","g","f","e","d","c","b","a"]:["a","b","c","d","e","f","g","h"];
+  const ranks=flip?[1,2,3,4,5,6,7,8]:[8,7,6,5,4,3,2,1];
+  const root=$("board"); root.innerHTML="";
+  const legal=(!over && !waiting && color && currentPlayerUid(roomData)===uid)
+    ? chess.moves({square:selected||undefined,verbose:true}) : [];
+  for(const rank of ranks) for(const file of files){
+    const square=file+rank, piece=chess.get(square);
+    const btn=document.createElement("button");
+    btn.className="square "+(((file.charCodeAt(0)-97+rank)%2===0)?"light":"dark");
+    if(selected===square)btn.classList.add("selected");
+    const target=legal.some(m=>m.to===square);
+    if(target)btn.classList.add(piece?"capture":"target");
+    btn.textContent=piece?glyph[piece.color][piece.type]:"";
+    btn.setAttribute("aria-label",square+(piece?" "+piece.type:""));
+    btn.onclick=()=>clickSquare(square,color,over,waiting);
+    root.appendChild(btn);
+  }
+  const history=chess.history();
+  let text="";
+  for(let i=0;i<history.length;i+=2)
+    text+=(i/2+1)+". "+history[i]+(history[i+1]?"  "+history[i+1]:"")+"\n";
+  $("moves").textContent=text||"Belum ada langkah.";
+}
+async function clickSquare(square,color,over,waiting){
+  if(!color||over||waiting||currentPlayerUid(roomData)!==uid)return;
+  const piece=chess.get(square);
+  if(!selected){
+    if(piece && piece.color===(color==="white"?"w":"b")){selected=square;render();}
+    return;
+  }
+  if(piece && piece.color===(color==="white"?"w":"b")){
+    selected=square;render();return;
+  }
+  const from=selected; selected=null;
+  const temp=new Chess(roomData.fen);
+  let move;
+  try{move=temp.move({from,to:square,promotion:"q"});}catch(e){}
+  if(!move){render();return;}
+  const nextTurn=temp.turn();
+  const nextStatus=temp.isGameOver()?"finished":"playing";
+  const result=temp.isCheckmate()
+    ? (nextTurn==="w"?"Hitam menang — skakmat!":"Putih menang — skakmat!")
+    : temp.isStalemate()?"Remis — stalemate."
+    : temp.isDraw()?"Remis.":"";
+  try{
+    const tx=await roomRef.transaction(data=>{
+      if(!data || data.status!=="playing" || data.turn!== (color==="white"?"w":"b")) return;
+      if(currentPlayerUid(data)!==uid) return;
+      const verify=new Chess(data.fen);
+      let verified;
+      try{verified=verify.move({from,to:square,promotion:"q"});}catch(e){return;}
+      if(!verified)return;
+      data.fen=verify.fen();
+      data.moves=[...(data.moves||[]),verified.san];
+      data.turn=verify.turn();
+      data.status=verify.isGameOver()?"finished":"playing";
+      data.result=verify.isCheckmate()
+        ? (verify.turn()==="w"?"Hitam menang — skakmat!":"Putih menang — skakmat!")
+        : verify.isStalemate()?"Remis — stalemate."
+        : verify.isDraw()?"Remis.":"";
+      data.updatedAt=Date.now();
+      return data;
+    });
+    if(!tx.committed)say("Langkah tidak diterima. Periksa giliran.");
+  }catch(e){say("Gagal mengirim langkah: "+e.message);}
+  render();
+}
+async function resign(){
+  const color=playerColor(roomData);
+  if(!color)return;
+  const winner=color==="white"?"Hitam":"Putih";
+  await roomRef.transaction(data=>{
+    if(!data || data.status!=="playing" || currentPlayerUid(data)!==uid)return;
+    data.status="finished";data.result=color.toUpperCase()+" menyerah — "+winner+" menang.";return data;
+  });
+}
+async function resetGame(){
+  if(playerColor(roomData)!=="white")return;
+  const game=new Chess();
+  await roomRef.transaction(data=>{
+    if(!data || data.players?.white!==uid)return;
+    data.fen=game.fen();data.moves=[];data.turn="w";
+    data.status=data.players.black?"playing":"waiting";
+    data.result="";data.updatedAt=Date.now();return data;
+  });
+}
+$("create").onclick=createRoom;
+$("join").onclick=joinRoom;
+$("copy").onclick=async()=>{
+  const url=location.origin+location.pathname+"?room="+roomCode;
+  try{await navigator.clipboard.writeText(url);say("Link undangan disalin.");}
+  catch(e){say("Salin link dari teks undangan di bawah.");}
+};
+$("resign").onclick=resign;
+$("newGame").onclick=resetGame;
+
+async function boot(){
+  if(firebaseConfig.apiKey==="ISI_API_KEY"){
+    say("Konfigurasi Firebase belum diisi. Ikuti README.");
+    $("create").disabled=true;$("join").disabled=true;return;
+  }
+  try{
+    firebase.initializeApp(firebaseConfig);
+    await firebase.auth().signInAnonymously();
+    uid=firebase.auth().currentUser.uid;
+    db=firebase.database();
+    const invited=new URLSearchParams(location.search).get("room");
+    if(invited){$("roomInput").value=invited.toUpperCase();await joinRoom();}
+    say("Terhubung. Buat room baru atau masukkan kode teman.");
+  }catch(e){say("Firebase belum siap: "+e.message);}
+}
+boot();
+</script>
+</body>
+</html>
